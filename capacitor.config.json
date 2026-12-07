@@ -1,0 +1,9 @@
+{
+  "appId": "com.azlay.prismserpent3d",
+  "appName": "AZLAY: Prism Serpent 3D",
+  "webDir": "AzlaySerpent3D",
+  "bundledWebRuntime": false,
+  "android": {
+    "backgroundColor": "#7dd3fc"
+  }
+}
