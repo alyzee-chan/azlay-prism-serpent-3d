@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=2" />
   <script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 </head>
@@ -29,7 +29,16 @@
       <svg class="icon-xs" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M12 2L4 9l8 13 8-13-8-7z" />
       </svg>
+      <span class="pwr-label">PWR</span>
       <span id="snake-power-text">10</span>
+    </div>
+
+    <!-- Floating World Delta Popups (+PWR / -PWR / +GEM) -->
+    <div id="floating-deltas" aria-hidden="true"></div>
+
+    <!-- Live Stage 1 Tutorial Hint Pill -->
+    <div id="tutorial-hint" class="hidden">
+      <span id="tutorial-hint-text">SWIPE OR PRESS ARROWS TO CHANGE LANES</span>
     </div>
 
     <!-- Overdrive / Combo Banner -->
@@ -123,7 +132,15 @@
             </svg>
             <strong id="menu-gems">0</strong>
           </div>
-          <button id="btn-menu-mute" class="icon-btn-sm" type="button" aria-label="Toggle Sound">
+          <div class="top-icon-actions">
+            <button id="btn-menu-help" class="icon-btn-sm" type="button" aria-label="How To Play">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+            </button>
+            <button id="btn-menu-mute" class="icon-btn-sm" type="button" aria-label="Toggle Sound">
             <svg id="menu-icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" />
               <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
@@ -134,6 +151,7 @@
               <line x1="17" y1="9" x2="23" y2="15" />
             </svg>
           </button>
+          </div>
         </div>
 
         <div class="brand-crown">
@@ -200,8 +218,80 @@
         </div>
 
         <div class="controls-hint">
-          <span>DRAG / MOUSE / A-D / ARROWS TO STEER</span>
+          <span>SWIPE / DRAG / TAP SIDES / A-D / ARROWS TO SWITCH LANES</span>
         </div>
+      </div>
+    </section>
+
+    <!-- How To Play / Tutorial Overlay -->
+    <section id="howto-overlay" class="overlay hidden">
+      <div class="glass-panel howto-panel">
+        <div class="modal-header">
+          <h2>HOW TO PLAY</h2>
+          <button id="btn-close-howto" class="icon-btn-sm" type="button" aria-label="Close Tutorial">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="howto-list">
+          <div class="howto-item">
+            <div class="howto-icon cyan">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6" />
+                <polyline points="9 18 3 12 9 6" />
+                <polyline points="15 6 21 12 15 18" />
+              </svg>
+            </div>
+            <div class="howto-copy">
+              <strong>5-LANE CONTROLS</strong>
+              <span>Drag/swipe, tap left or right side, or press A/D or Arrow keys to snap cleanly between the 5 lanes.</span>
+            </div>
+          </div>
+
+          <div class="howto-item">
+            <div class="howto-icon emerald">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 2L4 9l8 13 8-13-8-7z" />
+              </svg>
+            </div>
+            <div class="howto-copy">
+              <strong>POWER (PWR) &amp; BLOCK NUMBERS</strong>
+              <span>The <b>PWR</b> badge above your serpent is your strength &amp; health. Orbs <b>+PWR</b> grow your serpent; smashing a block subtracts its number from your <b>PWR</b>.</span>
+            </div>
+          </div>
+
+          <div class="howto-item">
+            <div class="howto-icon danger">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
+                <rect x="4" y="4" width="16" height="16" rx="3" />
+                <path d="M9 9h6v6H9z" fill="currentColor" />
+              </svg>
+            </div>
+            <div class="howto-copy">
+              <strong>CHOOSE GREEN BLOCKS</strong>
+              <span><b class="tag-green">GREEN</b> = Safe to smash &bull; <b class="tag-amber">GOLD</b> = High cost &bull; <b class="tag-red">RED</b> = Stronger than you (dodge it!).</span>
+            </div>
+          </div>
+
+          <div class="howto-item">
+            <div class="howto-icon gold">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <polygon points="12,2 15,9 22,9.5 16.5,14.5 18.2,21.5 12,17.8 5.8,21.5 7.5,14.5 2,9.5 9,9" />
+              </svg>
+            </div>
+            <div class="howto-copy">
+              <strong>PRISM OVERDRIVE &amp; BOOSTERS</strong>
+              <span>Collect <b>3 same-color orbs</b> in a row for 5s of golden invincibility! Grab Magnet, Shield, Color Bomb &amp; 2x Frenzy to reach the Golden Finish Arch.</span>
+            </div>
+          </div>
+        </div>
+
+        <button id="btn-howto-start" class="btn-primary full-width" type="button">
+          <span>GOT IT, LET'S PLAY!</span>
+        </button>
       </div>
     </section>
 
@@ -234,6 +324,7 @@
         <h2>PAUSED</h2>
         <div class="stack-actions">
           <button id="btn-resume" class="btn-primary" type="button">RESUME</button>
+          <button id="btn-pause-howto" class="btn-secondary" type="button">HOW TO PLAY</button>
           <button id="btn-pause-restart" class="btn-secondary" type="button">RESTART</button>
           <button id="btn-pause-menu" class="btn-ghost" type="button">MAIN MENU</button>
         </div>
@@ -309,6 +400,6 @@
     </section>
   </div>
 
-  <script src="game.js"></script>
+  <script src="game.js?v=2"></script>
 </body>
 </html>

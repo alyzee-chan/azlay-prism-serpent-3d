@@ -134,7 +134,8 @@
         unlockedStage: 1,
         selectedSkin: 'crystal-cyan',
         unlockedSkins: ['crystal-cyan'],
-        muted: false
+        muted: false,
+        tutorialSeen: false
       };
 
       try {
@@ -441,6 +442,9 @@
     hud: document.getElementById('hud'),
     powerBadge: document.getElementById('snake-power-badge'),
     powerText: document.getElementById('snake-power-text'),
+    floatingDeltas: document.getElementById('floating-deltas'),
+    tutorialHint: document.getElementById('tutorial-hint'),
+    tutorialHintText: document.getElementById('tutorial-hint-text'),
     toastBanner: document.getElementById('toast-banner'),
     toastText: document.getElementById('toast-text'),
     boostersHud: document.getElementById('boosters-hud'),
@@ -477,6 +481,11 @@
     selectedStageLabel: document.getElementById('selected-stage-label'),
     btnPlay: document.getElementById('btn-play'),
     btnSkins: document.getElementById('btn-skins'),
+    btnMenuHelp: document.getElementById('btn-menu-help'),
+
+    howtoOverlay: document.getElementById('howto-overlay'),
+    btnCloseHowto: document.getElementById('btn-close-howto'),
+    btnHowtoStart: document.getElementById('btn-howto-start'),
 
     skinsOverlay: document.getElementById('skins-overlay'),
     skinsGems: document.getElementById('skins-gems'),
@@ -485,6 +494,7 @@
 
     pauseOverlay: document.getElementById('pause-overlay'),
     btnResume: document.getElementById('btn-resume'),
+    btnPauseHowto: document.getElementById('btn-pause-howto'),
     btnPauseRestart: document.getElementById('btn-pause-restart'),
     btnPauseMenu: document.getElementById('btn-pause-menu'),
 
@@ -515,20 +525,27 @@
     unlockedStage: 1,
     selectedSkin: 'crystal-cyan',
     unlockedSkins: ['crystal-cyan'],
-    muted: false
+    muted: false,
+    tutorialSeen: false
   };
 
   const state = {
     mode: 'stages',
     selectedStage: 1,
     phase: 'menu',
+    howToSource: 'menu',
     score: 0,
     runGems: 0,
     gemsDoubled: false,
     secondChanceUsed: false,
     snakePower: 12,
+    currentLaneIndex: 2,
     laneOffset: 0,
     targetLaneOffset: 0,
+    keyStepCooldown: 0,
+    tutorialHasSteered: false,
+    lastColoredPower: -1,
+    lastColoredOverdrive: false,
     snakeJumpY: 0,
     snakeVY: 0,
     snakeS: 0,
@@ -555,6 +572,7 @@
     waveIndex: 0,
     curveSeed: 1,
     chipCooldown: 0,
+    chipPopupCooldown: 0,
     elapsedTime: 0
   };
 
@@ -603,7 +621,7 @@
   // =========================================================================
   let scene, camera, renderer, dirLight, snakeLight;
   let trackGroup, entitiesGroup, shardsGroup, particlesGroup, cloudsGroup;
-  let snakeGroup, snakeHeadMesh, crownMesh, shieldBubbleMesh;
+  let snakeGroup, snakeHeadMesh, crownMesh, shieldBubbleMesh, laneGuideMesh;
   const snakeBodyMeshes = [];
   const pathHistory = [];
   const MAX_VISUAL_BODY = 24;
@@ -855,6 +873,20 @@
     snakeGroup = new THREE.Group();
 
     scene.add(cloudsGroup, trackGroup, entitiesGroup, shardsGroup, particlesGroup, snakeGroup);
+
+    const guideGeo = new THREE.PlaneGeometry(1.75, 11);
+    guideGeo.rotateX(-Math.PI / 2);
+    laneGuideMesh = new THREE.Mesh(
+      guideGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false
+      })
+    );
+    laneGuideMesh.visible = false;
+    scene.add(laneGuideMesh);
 
     buildClouds();
     buildSnake();
@@ -1140,16 +1172,105 @@
     shockwaves.push({ mesh: ring, life: 0.55, maxLife: 0.55 });
   }
 
-  function spawnGuaranteedWallRow(sPos, difficulty) {
+  function getBlockTierColors(value, isBoss) {
+    if (state.overdriveTimer > 0) {
+      return { tier: 'overdrive', topHex: '#fde047', botHex: '#f59e0b', colorHex: 0xfbbf24 };
+    }
+    if (value < state.snakePower) {
+      if (value <= Math.max(2, Math.floor(state.snakePower * 0.48))) {
+        return { tier: 'safe', topHex: '#34d399', botHex: '#059669', colorHex: 0x34d399 };
+      }
+      return { tier: 'caution', topHex: '#fbbf24', botHex: '#d97706', colorHex: 0xfbbf24 };
+    }
+    return {
+      tier: isBoss ? 'boss-fatal' : 'fatal',
+      topHex: isBoss ? '#f43f5e' : '#fb7185',
+      botHex: isBoss ? '#881337' : '#be123c',
+      colorHex: 0xf43f5e
+    };
+  }
+
+  function syncBlockColorsWithPower(force = false) {
+    const inOverdrive = state.overdriveTimer > 0;
+    if (!force && state.lastColoredPower === state.snakePower && state.lastColoredOverdrive === inOverdrive) {
+      return;
+    }
+    state.lastColoredPower = state.snakePower;
+    state.lastColoredOverdrive = inOverdrive;
+
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.broken) continue;
+      const info = getBlockTierColors(b.value, b.isBoss);
+      if (b.tier !== info.tier) {
+        b.tier = info.tier;
+        b.topHex = info.topHex;
+        b.botHex = info.botHex;
+        b.colorHex = info.colorHex;
+        b.mesh.material.map = getBlockTexture(b.value, b.topHex, b.botHex, b.isBoss);
+        b.mesh.material.needsUpdate = true;
+      }
+    }
+  }
+
+  function spawnDeltaPopup(label, variant) {
+    if (!dom.floatingDeltas || !snakeHeadMesh || !camera) return;
+    if (dom.floatingDeltas.childElementCount >= 8) {
+      dom.floatingDeltas.removeChild(dom.floatingDeltas.firstElementChild);
+    }
+    const proj = snakeHeadMesh.position.clone();
+    proj.y += 1.6;
+    proj.x += (Math.random() - 0.5) * 0.8;
+    proj.project(camera);
+    const sx = Math.max(48, Math.min(window.innerWidth - 48, (proj.x * 0.5 + 0.5) * window.innerWidth));
+    const sy = Math.max(76, Math.min(window.innerHeight - 64, (-proj.y * 0.5 + 0.5) * window.innerHeight));
+
+    const el = document.createElement('div');
+    el.className = `delta-pop ${variant}`;
+    el.textContent = label;
+    el.style.left = `${sx}px`;
+    el.style.top = `${sy}px`;
+    dom.floatingDeltas.appendChild(el);
+    setTimeout(() => {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 1050);
+  }
+
+  function nearestLaneIndex(offset) {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < LANES.length; i++) {
+      const d = Math.abs(offset - LANES[i]);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  function stepLane(delta) {
+    const nextIdx = Math.max(0, Math.min(LANES.length - 1, state.currentLaneIndex + delta));
+    if (nextIdx !== state.currentLaneIndex) {
+      state.currentLaneIndex = nextIdx;
+      state.targetLaneOffset = LANES[nextIdx];
+      state.tutorialHasSteered = true;
+    }
+  }
+
+  function spawnGuaranteedWallRow(sPos, difficulty, forceEasy = false) {
     const guaranteedLowLane = Math.floor(Math.random() * LANES.length);
-    const openGapLane = (state.selectedStage <= 3 && Math.random() < 0.6)
+    const openGapLane = (forceEasy || (state.selectedStage <= 4 && Math.random() < 0.65))
       ? (guaranteedLowLane + 1) % LANES.length
       : -1;
-    const hasBoss = difficulty > 1.35 && Math.random() < Math.min(0.55, 0.22 + difficulty * 0.05);
+    const hasBoss = !forceEasy && difficulty > 1.45 && Math.random() < Math.min(0.45, 0.16 + difficulty * 0.04);
     const bossLane = (guaranteedLowLane + 2) % LANES.length;
 
-    const safeMax = Math.max(1, Math.min(12, Math.floor(state.projectedPower * 0.4)));
-    const safeVal = Math.max(1, Math.min(safeMax, Math.floor(1 + difficulty * 1.1)));
+    const effectiveBudget = Math.min(state.projectedPower, Math.max(state.snakePower + 3, 6));
+    const safeCap = Math.max(1, Math.min(10, Math.floor(effectiveBudget * 0.38)));
+    const safeVal = forceEasy
+      ? Math.max(1, Math.min(3, safeCap))
+      : Math.max(1, Math.min(safeCap, Math.floor(1 + difficulty * 0.9)));
     let minLaneCost = openGapLane !== -1 ? 0 : safeVal;
 
     const yaw = trackYaw(sPos);
@@ -1158,7 +1279,7 @@
 
     LANES.forEach((lx, idx) => {
       if (idx === openGapLane) return;
-      if (idx !== guaranteedLowLane && state.selectedStage <= 6 && Math.random() < 0.14) {
+      if (idx !== guaranteedLowLane && state.selectedStage <= 6 && Math.random() < 0.16) {
         minLaneCost = 0;
         return;
       }
@@ -1168,32 +1289,16 @@
       if (idx === guaranteedLowLane) {
         val = safeVal;
       } else if (isBoss) {
-        val = Math.floor(16 + difficulty * 9);
+        val = Math.floor(15 + difficulty * 8);
       } else {
-        val = Math.floor(safeVal + 3 + Math.random() * (5 + difficulty * 5.5));
+        val = Math.floor(safeVal + 3 + Math.random() * (4 + difficulty * 4.8));
       }
 
-      let topHex = '#34d399';
-      let botHex = '#059669';
-      let colorHex = 0x34d399;
-
-      if (isBoss) {
-        topHex = '#f43f5e';
-        botHex = '#881337';
-        colorHex = 0xf43f5e;
-      } else if (val > safeMax + 4) {
-        topHex = '#fb7185';
-        botHex = '#be123c';
-        colorHex = 0xfb7185;
-      } else if (val > safeMax) {
-        topHex = '#fbbf24';
-        botHex = '#d97706';
-        colorHex = 0xfbbf24;
-      }
+      const tierInfo = getBlockTierColors(val, isBoss);
 
       const height = isBoss ? 2.35 : 1.75;
       const geo = new THREE.BoxGeometry(1.88, height, 1.88);
-      const tex = getBlockTexture(val, topHex, botHex, isBoss);
+      const tex = getBlockTexture(val, tierInfo.topHex, tierInfo.botHex, isBoss);
       const mat = new THREE.MeshPhysicalMaterial({
         map: tex,
         roughness: 0.15,
@@ -1218,14 +1323,15 @@
         halfD: 0.95,
         value: val,
         isBoss,
-        colorHex,
-        topHex,
-        botHex,
+        tier: tierInfo.tier,
+        colorHex: tierInfo.colorHex,
+        topHex: tierInfo.topHex,
+        botHex: tierInfo.botHex,
         broken: false
       });
     });
 
-    state.projectedPower = Math.max(3, state.projectedPower - minLaneCost);
+    state.projectedPower = Math.max(4, state.projectedPower - minLaneCost);
   }
 
   function spawnJumpRamp(laneX, sPos) {
@@ -1407,11 +1513,29 @@
         continue;
       }
 
-      const distFactor = state.nextSpawnS / 340;
-      const stageFactor = state.mode === 'stages' ? (state.selectedStage - 1) * 0.16 : 0.65;
+      const distFactor = state.nextSpawnS / 380;
+      const stageFactor = state.mode === 'stages' ? (state.selectedStage - 1) * 0.14 : 0.55;
       const difficulty = 1 + distFactor + stageFactor;
 
-      const forceOrbs = state.projectedPower < 8 || state.waveIndex % 3 === 0;
+      // Stage 1 guided opening zone (first 80 units): orbs -> gentle wall -> orbs
+      if (state.mode === 'stages' && state.selectedStage === 1 && state.nextSpawnS < 80) {
+        if (state.waveIndex === 0) {
+          const c = ORB_COLORS[0];
+          spawnOrb(0, state.nextSpawnS, 2, c);
+          spawnOrb(0, state.nextSpawnS + 4, 2, c);
+          spawnOrb(0, state.nextSpawnS + 8, 2, c);
+          state.projectedPower += 6;
+          state.nextSpawnS += 20;
+        } else {
+          spawnGuaranteedWallRow(state.nextSpawnS, 1.0, true);
+          state.nextSpawnS += 22;
+        }
+        state.waveIndex += 1;
+        continue;
+      }
+
+      const realBudget = Math.min(state.projectedPower, Math.max(state.snakePower + 2, 6));
+      const forceOrbs = realBudget < 8 || state.waveIndex % 3 === 0;
 
       if (forceOrbs) {
         const colorDef = ORB_COLORS[Math.floor(Math.random() * ORB_COLORS.length)];
@@ -1436,19 +1560,19 @@
         state.projectedPower += val * 2;
         state.nextSpawnS += 20;
       } else if (state.waveIndex % 3 === 1) {
-        spawnGuaranteedWallRow(state.nextSpawnS, difficulty);
-        // Double-wall gauntlet in higher stages (Stage 5+) when power allows
-        if ((state.selectedStage >= 5 || state.mode === 'endless') && state.projectedPower > 14 && Math.random() < 0.35) {
+        spawnGuaranteedWallRow(state.nextSpawnS, difficulty, false);
+        // Double-wall gauntlet only in Stage 6+ or Endless when power allows
+        if ((state.selectedStage >= 6 || state.mode === 'endless') && realBudget > 14 && Math.random() < 0.32) {
           spawnOrb(LANES[Math.floor(Math.random() * LANES.length)], state.nextSpawnS + 7.5, 3, ORB_COLORS[0]);
           state.projectedPower += 3;
-          spawnGuaranteedWallRow(state.nextSpawnS + 14, difficulty * 1.05);
+          spawnGuaranteedWallRow(state.nextSpawnS + 14, difficulty * 1.04, false);
           state.nextSpawnS += 34;
         } else {
           state.nextSpawnS += 22;
         }
       } else {
         const roll = Math.random();
-        if (roll < 0.32 && state.nextSpawnS < state.stageLength - 50) {
+        if (roll < 0.34 && state.nextSpawnS < state.stageLength - 55) {
           const chasmStart = Math.ceil((state.nextSpawnS + 8) / SEGMENT_LEN) * SEGMENT_LEN;
           const rampS = chasmStart - 2.6;
           spawnJumpRamp(0, rampS);
@@ -1469,7 +1593,7 @@
             }
           }
           state.nextSpawnS = chasmStart + SEGMENT_LEN + 24;
-        } else if (roll < 0.62) {
+        } else if (roll < 0.65 || (state.mode === 'stages' && state.selectedStage === 1)) {
           const laneX = LANES[1 + Math.floor(Math.random() * 3)];
           spawnBoostPortal(laneX, state.nextSpawnS);
           const c = ORB_COLORS[Math.floor(Math.random() * ORB_COLORS.length)];
@@ -1531,17 +1655,22 @@
       state.runGems = 0;
       state.gemsDoubled = false;
       state.secondChanceUsed = false;
-      state.snakePower = 12 + (state.mode === 'stages' ? Math.floor((state.selectedStage - 1) * 0.8) : 0);
+      state.snakePower = 12 + (state.mode === 'stages' ? Math.floor((state.selectedStage - 1) * 0.7) : 0);
       state.projectedPower = state.snakePower;
+      state.currentLaneIndex = 2;
       state.laneOffset = 0;
       state.targetLaneOffset = 0;
+      state.keyStepCooldown = 0;
+      state.tutorialHasSteered = false;
+      state.lastColoredPower = -1;
+      state.lastColoredOverdrive = false;
       state.snakeJumpY = 0;
       state.snakeVY = 0;
       state.snakeS = 0;
       state.isGrounded = true;
       state.baseSpeed = state.mode === 'stages'
-        ? 17.2 + Math.min(11, (state.selectedStage - 1) * 0.24)
-        : 18.0;
+        ? 14.5 + Math.min(11.5, (state.selectedStage - 1) * 0.26)
+        : 16.0;
       state.boostTimer = 0;
       state.overdriveTimer = 0;
       state.magnetTimer = 0;
@@ -1555,13 +1684,15 @@
       state.gemComboStreak = 0;
       state.wallBreakStreak = 0;
       state.wallStreakTimer = 0;
-      state.stageLength = 900 + (state.selectedStage - 1) * 55;
+      state.stageLength = 680 + (state.selectedStage - 1) * 45;
       state.nextSpawnS = 24;
       state.nextSegmentS = -16;
       state.finishSpawned = false;
       state.waveIndex = 0;
       state.curveSeed = state.mode === 'stages' ? state.selectedStage * 1.73 : Math.random() * 100;
       state.chipCooldown = 0;
+      state.chipPopupCooldown = 0;
+      if (dom.floatingDeltas) dom.floatingDeltas.innerHTML = '';
 
       pathHistory.length = 0;
       for (let i = 0; i < 90; i++) {
@@ -1588,6 +1719,7 @@
     state.phase = 'playing';
 
     dom.menuOverlay.classList.add('hidden');
+    dom.howtoOverlay.classList.add('hidden');
     dom.skinsOverlay.classList.add('hidden');
     dom.pauseOverlay.classList.add('hidden');
     dom.gameoverOverlay.classList.add('hidden');
@@ -1595,7 +1727,9 @@
     dom.hud.classList.remove('hidden');
     dom.powerBadge.classList.remove('hidden');
     dom.boostersHud.classList.remove('hidden');
+    if (laneGuideMesh) laneGuideMesh.visible = true;
 
+    syncBlockColorsWithPower(true);
     updateHUD();
     CG.gameplayStart();
   }
@@ -1661,7 +1795,9 @@
 
     dom.powerBadge.classList.add('hidden');
     dom.toastBanner.classList.add('hidden');
+    dom.tutorialHint.classList.add('hidden');
     dom.boostersHud.classList.add('hidden');
+    if (laneGuideMesh) laneGuideMesh.visible = false;
     dom.gameoverTitle.textContent = reasonTitle;
     dom.goScore.textContent = Math.floor(state.score);
     dom.goGems.textContent = `+${state.runGems}`;
@@ -1690,7 +1826,9 @@
 
     dom.powerBadge.classList.add('hidden');
     dom.toastBanner.classList.add('hidden');
+    dom.tutorialHint.classList.add('hidden');
     dom.boostersHud.classList.add('hidden');
+    if (laneGuideMesh) laneGuideMesh.visible = false;
     dom.victoryTitle.textContent = `STAGE ${state.selectedStage} CLEAR!`;
     dom.vicScore.textContent = Math.floor(state.score);
     dom.vicGems.textContent = `+${state.runGems}`;
@@ -1725,7 +1863,9 @@
     dom.hud.classList.add('hidden');
     dom.powerBadge.classList.add('hidden');
     dom.toastBanner.classList.add('hidden');
+    dom.tutorialHint.classList.add('hidden');
     dom.boostersHud.classList.add('hidden');
+    if (laneGuideMesh) laneGuideMesh.visible = false;
     dom.pauseOverlay.classList.add('hidden');
     dom.gameoverOverlay.classList.add('hidden');
     dom.victoryOverlay.classList.add('hidden');
@@ -1877,6 +2017,28 @@
     if (inOverdrive) {
       dom.overdriveBarFill.style.width = `${Math.max(0, (state.overdriveTimer / 5) * 100)}%`;
     }
+
+    // Live contextual Stage 1 onboarding hints (hide briefly while toast banner is showing)
+    if (
+      state.phase === 'playing' &&
+      state.mode === 'stages' &&
+      state.selectedStage === 1 &&
+      state.snakeS < 190 &&
+      dom.toastBanner.classList.contains('hidden')
+    ) {
+      let hintMsg = '';
+      if (state.snakeS < 42 && !state.tutorialHasSteered) {
+        hintMsg = 'SWIPE, TAP SIDES, OR PRESS ARROWS TO SWITCH LANES';
+      } else if (state.snakeS < 105) {
+        hintMsg = 'ORBS GROW YOUR PWR  •  MATCH 3 COLORS FOR OVERDRIVE!';
+      } else {
+        hintMsg = 'HIT GREEN BLOCKS (< YOUR PWR)  •  DODGE RED BLOCKS!';
+      }
+      dom.tutorialHintText.textContent = hintMsg;
+      dom.tutorialHint.classList.remove('hidden');
+    } else {
+      dom.tutorialHint.classList.add('hidden');
+    }
   }
 
   // =========================================================================
@@ -1885,6 +2047,8 @@
   const keys = { left: false, right: false };
   let pointerActive = false;
   let lastPointerX = 0;
+  let pointerDownX = 0;
+  let pointerMoved = false;
 
   function updatePhysics(rawDt) {
     state.elapsedTime += rawDt;
@@ -1910,13 +2074,17 @@
     }
     if (state.invulnTimer > 0) state.invulnTimer = Math.max(0, state.invulnTimer - rawDt);
     if (state.chipCooldown > 0) state.chipCooldown = Math.max(0, state.chipCooldown - rawDt);
+    if (state.chipPopupCooldown > 0) state.chipPopupCooldown = Math.max(0, state.chipPopupCooldown - rawDt);
+    if (state.keyStepCooldown > 0) state.keyStepCooldown = Math.max(0, state.keyStepCooldown - rawDt);
 
-    const steerSpeed = 13.5;
-    if (keys.left) state.targetLaneOffset -= steerSpeed * dt;
-    if (keys.right) state.targetLaneOffset += steerSpeed * dt;
+    if ((keys.left || keys.right) && state.keyStepCooldown <= 0) {
+      if (keys.left && !keys.right) stepLane(-1);
+      else if (keys.right && !keys.left) stepLane(1);
+      state.keyStepCooldown = 0.15;
+    }
+
     state.targetLaneOffset = Math.max(-PLAYABLE_HALF_X, Math.min(PLAYABLE_HALF_X, state.targetLaneOffset));
-
-    state.laneOffset += (state.targetLaneOffset - state.laneOffset) * Math.min(1, dt * 16);
+    state.laneOffset += (state.targetLaneOffset - state.laneOffset) * Math.min(1, dt * 18);
 
     let forwardSpeed = state.baseSpeed;
     if (state.mode === 'stages') {
@@ -1929,70 +2097,84 @@
 
     const scoreMult = (state.frenzyTimer > 0 ? 2 : 1) * (state.wallBreakStreak >= 2 ? Math.min(3, state.wallBreakStreak) : 1);
 
-    // Block collision in track space (s, laneOffset)
+    // Single-lane block collision in track space (never hits two side-by-side blocks at once)
     let blockedForward = false;
+    let closestBlock = null;
+    let closestDist = Infinity;
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
       if (b.broken) continue;
 
       const dx = Math.abs(state.laneOffset - b.laneX);
       const ds = Math.abs(state.snakeS - b.s);
-      if (dx < b.halfW + 0.45 && ds < b.halfD + 0.48 && state.snakeJumpY < 1.6) {
-        const wx = trackCenterX(b.s) + b.laneX;
-        const wy = trackCenterY(b.s) + 1;
-        const wz = -b.s;
+      if (dx < b.halfW + 0.08 && ds < b.halfD + 0.48 && state.snakeJumpY < 1.6 && dx < closestDist) {
+        closestDist = dx;
+        closestBlock = b;
+      }
+    }
 
-        if (state.overdriveTimer > 0) {
-          b.broken = true;
-          state.score += b.value * 20 * scoreMult;
-          state.runGems += b.isBoss ? 5 : 1;
-          state.hitstopTimer = 0.03;
-          state.screenShake = 0.35;
-          Sound.playBreak(b.isBoss);
-          registerWallSmashCallout();
-          spawnShardExplosion(wx, wy, wz, 0xfbbf24, 20);
-        } else if (state.snakePower > b.value) {
-          state.snakePower -= b.value;
-          b.broken = true;
-          state.score += b.value * 12 * scoreMult;
-          state.runGems += b.isBoss ? 4 : 1;
-          state.hitstopTimer = 0.055;
-          state.screenShake = b.isBoss ? 0.65 : 0.4;
-          Sound.playBreak(b.isBoss);
-          registerWallSmashCallout();
-          spawnShardExplosion(wx, wy, wz, b.colorHex, b.isBoss ? 26 : 18);
-        } else if (state.hasShield) {
-          state.hasShield = false;
-          state.invulnTimer = 0.9;
-          b.broken = true;
-          state.score += b.value * 10 * scoreMult;
-          state.screenShake = 0.5;
-          Sound.playBreak(true);
-          showToast('SHIELD SAVED!', 'sweet');
-          spawnShardExplosion(wx, wy, wz, 0x67e8f9, 22);
-        } else {
-          blockedForward = true;
-          if (state.chipCooldown <= 0) {
-            state.chipCooldown = 0.07;
-            state.snakePower -= 1;
-            b.value -= 1;
-            state.score += 5 * scoreMult;
-            state.screenShake = 0.16;
-            spawnSparkParticle(wx, wy, wz + 0.9, b.colorHex);
-            if (b.value <= 0) {
-              b.broken = true;
-              Sound.playBreak(b.isBoss);
-              registerWallSmashCallout();
-              spawnShardExplosion(wx, wy, wz, b.colorHex, 18);
-            } else {
-              b.mesh.material.map = getBlockTexture(b.value, b.topHex, b.botHex, b.isBoss);
-              b.mesh.material.needsUpdate = true;
-            }
-            if (state.snakePower <= 0) {
-              state.snakePower = 0;
-              triggerGameOver('SHATTERED');
-              return;
-            }
+    if (closestBlock) {
+      const b = closestBlock;
+      const wx = trackCenterX(b.s) + b.laneX;
+      const wy = trackCenterY(b.s) + 1;
+      const wz = -b.s;
+
+      if (state.overdriveTimer > 0) {
+        b.broken = true;
+        state.score += b.value * 20 * scoreMult;
+        state.runGems += b.isBoss ? 5 : 1;
+        state.hitstopTimer = 0.03;
+        state.screenShake = 0.35;
+        Sound.playBreak(b.isBoss);
+        registerWallSmashCallout();
+        spawnDeltaPopup(`+${b.isBoss ? 5 : 1} GEM`, 'gem');
+        spawnShardExplosion(wx, wy, wz, 0xfbbf24, 20);
+      } else if (state.snakePower > b.value) {
+        state.snakePower -= b.value;
+        b.broken = true;
+        state.score += b.value * 12 * scoreMult;
+        state.runGems += b.isBoss ? 4 : 1;
+        state.hitstopTimer = 0.055;
+        state.screenShake = b.isBoss ? 0.65 : 0.4;
+        Sound.playBreak(b.isBoss);
+        registerWallSmashCallout();
+        spawnDeltaPopup(`-${b.value} PWR`, 'cost');
+        spawnShardExplosion(wx, wy, wz, b.colorHex, b.isBoss ? 26 : 18);
+      } else if (state.hasShield) {
+        state.hasShield = false;
+        state.invulnTimer = 0.9;
+        b.broken = true;
+        state.score += b.value * 10 * scoreMult;
+        state.screenShake = 0.5;
+        Sound.playBreak(true);
+        showToast('SHIELD SAVED!', 'sweet');
+        spawnShardExplosion(wx, wy, wz, 0x67e8f9, 22);
+      } else {
+        blockedForward = true;
+        if (state.chipCooldown <= 0) {
+          state.chipCooldown = 0.075;
+          state.snakePower -= 1;
+          b.value -= 1;
+          state.score += 5 * scoreMult;
+          state.screenShake = 0.16;
+          if (state.chipPopupCooldown <= 0) {
+            state.chipPopupCooldown = 0.22;
+            spawnDeltaPopup('-1 PWR', 'cost');
+          }
+          spawnSparkParticle(wx, wy, wz + 0.9, b.colorHex);
+          if (b.value <= 0) {
+            b.broken = true;
+            Sound.playBreak(b.isBoss);
+            registerWallSmashCallout();
+            spawnShardExplosion(wx, wy, wz, b.colorHex, 18);
+          } else {
+            b.mesh.material.map = getBlockTexture(b.value, b.topHex, b.botHex, b.isBoss);
+            b.mesh.material.needsUpdate = true;
+          }
+          if (state.snakePower <= 0) {
+            state.snakePower = 0;
+            triggerGameOver('SHATTERED');
+            return;
           }
         }
       }
@@ -2090,6 +2272,7 @@
         state.score += gained * 15 * scoreMult;
         state.gemComboStreak = (state.gemComboStreak + 1) % 9;
         Sound.playGem(state.gemComboStreak);
+        spawnDeltaPopup(`+${gained} PWR`, 'gain');
         spawnShardExplosion(trackCenterX(o.s) + o.laneX, trackCenterY(o.s) + o.yOffset, -o.s, o.colorDef.hex, 8);
 
         if (state.overdriveTimer <= 0) {
@@ -2207,6 +2390,7 @@
     }
 
     streamWorldAhead();
+    syncBlockColorsWithPower();
     updateHUD();
   }
 
@@ -2280,6 +2464,15 @@
     snakeLight.position.set(headWorldX, headWorldY + 2.5, headWorldZ);
     dirLight.position.set(headWorldX + 16, headWorldY + 30, headWorldZ + 16);
     dirLight.target.position.set(headWorldX, headWorldY, headWorldZ - 14);
+
+    if (laneGuideMesh && state.phase === 'playing') {
+      const guideS = state.snakeS + 6.2;
+      const laneCenter = LANES[state.currentLaneIndex] !== undefined ? LANES[state.currentLaneIndex] : 0;
+      laneGuideMesh.visible = true;
+      laneGuideMesh.position.set(trackCenterX(guideS) + laneCenter, trackCenterY(guideS) + 0.04, -guideS);
+      laneGuideMesh.rotation.y = trackYaw(guideS);
+      laneGuideMesh.material.color.setHex(inOverdrive ? 0xfbbf24 : 0x38bdf8);
+    }
 
     for (let i = 0; i < orbs.length; i++) {
       const o = orbs[i];
@@ -2437,8 +2630,20 @@
 
     window.addEventListener('keydown', (e) => {
       Sound.init();
-      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
-      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+        if (!e.repeat && state.phase === 'playing') {
+          stepLane(-1);
+          state.keyStepCooldown = 0.17;
+        }
+        keys.left = true;
+      }
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+        if (!e.repeat && state.phase === 'playing') {
+          stepLane(1);
+          state.keyStepCooldown = 0.17;
+        }
+        keys.right = true;
+      }
       if (e.key === 'Escape' && state.phase === 'playing') pauseGame();
     });
 
@@ -2451,33 +2656,40 @@
       Sound.init();
       pointerActive = true;
       lastPointerX = e.clientX;
+      pointerDownX = e.clientX;
+      pointerMoved = false;
     });
 
     window.addEventListener('pointermove', (e) => {
-      if (state.phase !== 'playing') return;
-      if (pointerActive || e.pointerType === 'mouse') {
-        if (pointerActive) {
-          const dx = e.clientX - lastPointerX;
-          lastPointerX = e.clientX;
-          const mult = e.pointerType === 'touch' ? 1.85 : 1.45;
-          const worldDelta = (dx / Math.max(300, window.innerWidth)) * (TRACK_WIDTH * mult);
-          state.targetLaneOffset = Math.max(
-            -PLAYABLE_HALF_X,
-            Math.min(PLAYABLE_HALF_X, state.targetLaneOffset + worldDelta)
-          );
-        } else {
-          const norm = (e.clientX / window.innerWidth) * 2 - 1;
-          state.targetLaneOffset = Math.max(
-            -PLAYABLE_HALF_X,
-            Math.min(PLAYABLE_HALF_X, norm * PLAYABLE_HALF_X * 1.15)
-          );
-        }
+      if (state.phase !== 'playing' || !pointerActive) return;
+      const dx = e.clientX - lastPointerX;
+      lastPointerX = e.clientX;
+      if (Math.abs(e.clientX - pointerDownX) > 10) {
+        pointerMoved = true;
+        state.tutorialHasSteered = true;
       }
+      const mult = e.pointerType === 'touch' ? 1.85 : 1.5;
+      const worldDelta = (dx / Math.max(300, window.innerWidth)) * (TRACK_WIDTH * mult);
+      state.targetLaneOffset = Math.max(
+        -PLAYABLE_HALF_X,
+        Math.min(PLAYABLE_HALF_X, state.targetLaneOffset + worldDelta)
+      );
+      state.currentLaneIndex = nearestLaneIndex(state.targetLaneOffset);
     });
 
-    window.addEventListener('pointerup', () => {
+    const releasePointer = (e) => {
+      if (!pointerActive) return;
       pointerActive = false;
-    });
+      if (state.phase !== 'playing') return;
+      if (!pointerMoved && e && typeof e.clientX === 'number') {
+        stepLane(e.clientX < window.innerWidth * 0.5 ? -1 : 1);
+      } else {
+        state.currentLaneIndex = nearestLaneIndex(state.targetLaneOffset);
+        state.targetLaneOffset = LANES[state.currentLaneIndex];
+      }
+    };
+
+    window.addEventListener('pointerup', releasePointer);
     window.addEventListener('pointercancel', () => {
       pointerActive = false;
     });
@@ -2532,7 +2744,45 @@
       }
     });
 
-    dom.btnPlay.addEventListener('click', () => startRun(false));
+    const openHowTo = (source) => {
+      state.howToSource = source;
+      if (source === 'pause') {
+        dom.pauseOverlay.classList.add('hidden');
+      }
+      const ctaSpan = dom.btnHowtoStart.querySelector('span');
+      if (ctaSpan) {
+        ctaSpan.textContent = source === 'pause'
+          ? 'BACK TO PAUSE'
+          : (source === 'menu' ? 'GOT IT!' : "GOT IT, LET'S PLAY!");
+      }
+      dom.howtoOverlay.classList.remove('hidden');
+    };
+
+    const closeHowTo = (shouldStartIfFirstPlay) => {
+      dom.howtoOverlay.classList.add('hidden');
+      if (state.howToSource === 'first-play') {
+        saveData.tutorialSeen = true;
+        CG.saveData(saveData);
+        if (shouldStartIfFirstPlay) {
+          startRun(false);
+        }
+      } else if (state.howToSource === 'pause' && state.phase === 'paused') {
+        dom.pauseOverlay.classList.remove('hidden');
+      }
+    };
+
+    dom.btnMenuHelp.addEventListener('click', () => openHowTo('menu'));
+    dom.btnPauseHowto.addEventListener('click', () => openHowTo('pause'));
+    dom.btnCloseHowto.addEventListener('click', () => closeHowTo(false));
+    dom.btnHowtoStart.addEventListener('click', () => closeHowTo(true));
+
+    dom.btnPlay.addEventListener('click', () => {
+      if (!saveData.tutorialSeen) {
+        openHowTo('first-play');
+      } else {
+        startRun(false);
+      }
+    });
     dom.btnSkins.addEventListener('click', () => {
       renderSkinsShop();
       dom.skinsOverlay.classList.remove('hidden');
@@ -2593,7 +2843,9 @@
 
     CG.loadingStop();
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      navigator.serviceWorker.register('sw.js').catch(() => {});
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+        reg.update().catch(() => {});
+      }).catch(() => {});
     }
     requestAnimationFrame(animate);
   }
